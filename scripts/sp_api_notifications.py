@@ -131,9 +131,28 @@ def show_subscription(args) -> None:
     )
 
 
+# Applied automatically by create-subscription, so it can't be forgotten.
+PROCESSING_DIRECTIVES = {
+    "ORDER_CHANGE": {
+        "eventFilter": {
+            "eventFilterType": "ORDER_CHANGE",
+            "orderChangeTypes": ["OrderStatusChange", "BuyerRequestedChange"],
+        }
+    },
+}
+
+
+def subscription_body(notification_type: str, destination_id: str) -> dict:
+    body = {"payloadVersion": PAYLOAD_VERSION, "destinationId": destination_id}
+    directive = PROCESSING_DIRECTIVES.get(notification_type)
+    if directive is not None:
+        body["processingDirective"] = directive
+    return body
+
+
 def create_subscription(args) -> None:
     token = _seller_access_token(args.seller_alias)
-    body = {"payloadVersion": PAYLOAD_VERSION, "destinationId": args.destination_id}
+    body = subscription_body(args.notification_type, args.destination_id)
     _emit(
         _sp_api(
             "POST",

@@ -78,11 +78,13 @@ Resources:
     Type: AWS::SQS::Queue
     Properties:
       QueueName: !Sub "${Environment}-sp-api-report-ready"
-      VisibilityTimeout: 300  # 5 min — must exceed ReportProcessor Timeout
+      # Odoo has no polling fallback for reports, so retries must outlast an
+      # Odoo upgrade: 10 tries, 7 min apart, span 63 min. DLQ at about 70 min.
+      VisibilityTimeout: 420  # also must exceed ReportRelay Timeout
       SqsManagedSseEnabled: true
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt ReportReadyDLQ.Arn
-        maxReceiveCount: 3
+        maxReceiveCount: 10
 
   ReportReadyQueuePolicy:
     Type: AWS::SQS::QueuePolicy
@@ -98,6 +100,40 @@ Resources:
               AWS: "arn:aws:iam::437568002678:root"
             Action: sqs:SendMessage
             Resource: !GetAtt ReportReadyQueue.Arn
+
+  OrderChangeDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Environment}-sp-api-order-change-dlq"
+      MessageRetentionPeriod: 1209600  # 14 days
+      SqsManagedSseEnabled: true
+
+  OrderChangeQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${Environment}-sp-api-order-change"
+      VisibilityTimeout: 120  # must exceed OrderRelay Timeout
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrderChangeDLQ.Arn
+        maxReceiveCount: 10  # with the 2 min visibility, about 20 min of retries
+
+  OrderChangeQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref OrderChangeQueue
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowSPAPINotifications
+            Effect: Allow
+            Principal:
+              AWS: "arn:aws:iam::437568002678:root"
+            Action:
+              - sqs:SendMessage
+              - sqs:GetQueueAttributes
+            Resource: !GetAtt OrderChangeQueue.Arn
 
   FeedReadyDLQ:
     Type: AWS::SQS::Queue
@@ -345,6 +381,90 @@ Resources:
                   StringEquals:
                     cloudwatch:namespace: SincerelyHers/AmazonRelay
 
+  ReportRelayExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${Environment}-ReportRelayRole"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: SecretsManagerRead
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretsPrefix}/webhooks/amazon-report-finished-??????"
+        - PolicyName: SqsConsume
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt ReportReadyQueue.Arn
+        - PolicyName: CloudWatchMetrics
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: SincerelyHers/AmazonRelay
+
+  OrderRelayExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${Environment}-OrderRelayRole"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: SecretsManagerRead
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretsPrefix}/webhooks/amazon-order-change-??????"
+        - PolicyName: SqsConsume
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt OrderChangeQueue.Arn
+        - PolicyName: CloudWatchMetrics
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: SincerelyHers/AmazonRelay
+
   # ---- Lambda: ReportRequester ----
   ReportRequesterFunction:
     Type: AWS::Serverless::Function
@@ -366,7 +486,7 @@ Resources:
       CodeUri: src/
       Handler: handlers.report_processor.lambda_handler
       Role: !GetAtt ReportProcessorExecutionRole.Arn
-      Timeout: 240  # 4 min; SQS visibility of 5 min leaves a 1-min safety margin
+      Timeout: 240
       MemorySize: 512
       Environment:
         Variables:
@@ -377,12 +497,54 @@ Resources:
           SES_SENDER_EMAIL:
             Fn::ImportValue: !Sub "${BaseStackName}-SesSenderEmail"
           SES_RECIPIENTS: !Join [",", !Ref NotificationRecipients]
+      # No event source, on purpose. Odoo requests every report, and
+      # ReportRelay must be the only reader of ReportReadyQueue: two readers
+      # would split the messages, and Odoo would miss some. Before reviving
+      # this function, fix its FAILED writes, which run before the check that
+      # we requested the report.
+
+  # ---- Lambda: ReportRelay / OrderRelay (one handler, one Odoo endpoint each) ----
+  ReportRelayFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${Environment}-ReportRelay"
+      CodeUri: src/
+      Handler: handlers.webhook_relay.lambda_handler
+      Role: !GetAtt ReportRelayExecutionRole.Arn
+      Timeout: 60
+      Environment:
+        Variables:
+          SECRETS_PREFIX: !Ref SecretsPrefix
+          WEBHOOK_CODE: amazon-report-finished
       Events:
         ReportReady:
           Type: SQS
           Properties:
             Queue: !GetAtt ReportReadyQueue.Arn
             BatchSize: 1
+            ScalingConfig:
+              MaximumConcurrency: 2  # a backlog must not tie up Odoo's 8 workers
+
+  OrderRelayFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${Environment}-OrderRelay"
+      CodeUri: src/
+      Handler: handlers.webhook_relay.lambda_handler
+      Role: !GetAtt OrderRelayExecutionRole.Arn
+      Timeout: 60
+      Environment:
+        Variables:
+          SECRETS_PREFIX: !Ref SecretsPrefix
+          WEBHOOK_CODE: amazon-order-change
+      Events:
+        OrderChange:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt OrderChangeQueue.Arn
+            BatchSize: 1
+            ScalingConfig:
+              MaximumConcurrency: 2  # the SQS minimum; keeps bursts off Odoo
 
   # ---- Lambda: FeedRelay ----
   FeedRelayFunction:
@@ -597,6 +759,18 @@ Outputs:
   ReportJobsTableName:
     Description: Name of the DynamoDB report-jobs table
     Value: !Ref AmazonReportJobsTable
+  ReportRelayFunctionArn:
+    Description: ARN of the ReportRelay Lambda
+    Value: !GetAtt ReportRelayFunction.Arn
+  OrderRelayFunctionArn:
+    Description: ARN of the OrderRelay Lambda
+    Value: !GetAtt OrderRelayFunction.Arn
+  OrderChangeQueueArn:
+    Description: ARN of the sp-api-order-change queue (subscribe SP-API ORDER_CHANGE notifications here).
+    Value: !GetAtt OrderChangeQueue.Arn
+  OrderChangeDLQArn:
+    Description: ARN of the DLQ for sp-api-order-change.
+    Value: !GetAtt OrderChangeDLQ.Arn
   FeedRelayFunctionArn:
     Description: ARN of the FeedRelay Lambda
     Value: !GetAtt FeedRelayFunction.Arn
