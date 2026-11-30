@@ -103,7 +103,8 @@ def _reset_caches():
 
 
 def _ok_response() -> httpx.Response:
-    return httpx.Response(200, request=httpx.Request("POST", "https://x"))
+    """Odoo's real webhook-controller success response."""
+    return _response(200, '{"status": "ok", "event_id": 1}')
 
 
 def _response(status: int, text: str = "") -> httpx.Response:
@@ -197,6 +198,53 @@ def test_5xx_raises_for_sqs_redrive(aws_webhooks, mocker):
 
     with pytest.raises(RuntimeError, match="status=500"):
         lambda_handler(_sqs_event("amzn1.merchant.o.KKACCOUNT"), None)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        # The 2026-11-27 silent loss: a cold Odoo worker's JSON-RPC error page.
+        ('{"jsonrpc": "2.0", "id": null, "error": {"code": 200}}', "'error'"),
+        ('{"status": "ok", "error": "boom"}', "'error'"),
+        ('{"event_id": 1}', "no 'status'"),
+        ("<html>login</html>", "not JSON"),
+        ("", "not JSON"),
+        ("[]", "not a JSON object"),
+    ],
+)
+def test_2xx_without_controller_body_raises(aws_webhooks, mocker, body, reason):
+    """HTTP 200 alone isn't a delivery: raise so SQS redelivers."""
+    from handlers.datakiosk_relay import lambda_handler
+
+    mocker.patch(
+        "handlers.datakiosk_relay.odoo_webhook.post", return_value=_response(200, body)
+    )
+
+    with pytest.raises(RuntimeError, match="Odoo did not process queryId") as exc:
+        lambda_handler(_sqs_event("amzn1.merchant.o.KKACCOUNT"), None)
+
+    assert reason in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"status": "ok", "event_id": 1}',
+        '{"status": "ok", "duplicate": true, "event_id": 1}',
+        '{"status": "some-future-status"}',
+    ],
+)
+def test_2xx_controller_body_is_delivered(aws_webhooks, mocker, body):
+    """Handled, duplicate and any future non-error status must not retry."""
+    from handlers.datakiosk_relay import lambda_handler
+
+    post = mocker.patch(
+        "handlers.datakiosk_relay.odoo_webhook.post", return_value=_response(200, body)
+    )
+
+    lambda_handler(_sqs_event("amzn1.merchant.o.KKACCOUNT"), None)  # must not raise
+
+    post.assert_called_once()
 
 
 def test_401_drops_and_emits_metric(aws_webhooks, mocker):

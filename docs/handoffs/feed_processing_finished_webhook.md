@@ -108,7 +108,8 @@ Implemented in `platforms/amazon/`:
   reading the three secrets named in the `WEBHOOK_SELLER_ALIASES` env var (default
   `KK,LLG,CO`).
 - **Error policy**:
-  - 2xx → success.
+  - 2xx → success **only if** the body is a JSON object with a `status` key and no top-level
+    `error` key (since 2026-11-30). Any other 2xx body → raise, so SQS redelivers.
   - 5xx / network / non-401-410 4xx → raise; SQS redrives to DLQ at attempt 3.
   - 401 / 410 → log + emit CloudWatch metric `OdooWebhookAuthFailure` in namespace
     `SincerelyHers/AmazonRelay` (dimensions: SellerAlias, HttpStatus, WebhookCode), **do

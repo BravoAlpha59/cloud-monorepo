@@ -24,6 +24,7 @@ import json
 import logging
 import os
 from functools import lru_cache
+from typing import Optional
 
 import boto3
 import httpx
@@ -97,3 +98,31 @@ def post(
         "X-Hub-Signature-256": signature,
     }
     return httpx.post(url, content=body, headers=headers, timeout=timeout)
+
+
+def undelivered_reason(response: httpx.Response) -> Optional[str]:
+    """Return why a 2xx *response* is not a real delivery, or ``None`` if it is.
+
+    HTTP 2xx alone does not prove the Odoo handler ran. On 2026-11-27 a
+    freshly spawned Odoo worker treated the webhook as JSON-RPC and answered
+    HTTP 200 with ``{"jsonrpc": "2.0", "error": {...}}``; the relay acked the
+    message and the notification was lost. Odoo's webhook controller always
+    answers a handled, ignored or duplicate notification with a JSON object
+    carrying ``status``, so a delivery counts only when the body is a JSON
+    object with a ``status`` key and no top-level ``error`` key.
+
+    The check is on the key, not on ``status == "ok"``, so a new non-error
+    status on the Odoo side doesn't fill the DLQ. Callers raise on a non-None
+    reason so SQS redelivers; Odoo de-dups, so a repeat is safe.
+    """
+    try:
+        payload = response.json()
+    except ValueError:
+        return "body is not JSON"
+    if not isinstance(payload, dict):
+        return "body is not a JSON object"
+    if "error" in payload:
+        return "body has a top-level 'error'"
+    if "status" not in payload:
+        return "body has no 'status'"
+    return None
