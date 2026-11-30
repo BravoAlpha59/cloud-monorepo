@@ -116,14 +116,16 @@ The custom policy is intentionally lean. What it grants:
 - **`s3:*` scoped to `aws-sam-cli-managed-*`** — enough for SAM's deployment bucket (created on first `sam deploy --resolve-s3`) without granting bucket access elsewhere.
 - **`iam:PassRole`** narrowed to `arn:aws:iam::<PROD-ACCOUNT-ID>:role/DeploymentRole` *and* `iam:PassedToService = cloudformation.amazonaws.com` — the developer can hand DeploymentRole to CFN during deploy but cannot pass it to any other service (e.g., cannot assume-role-via-Lambda).
 
+- **DLQ redrive, limited to our four prod notification queues** (`report-ready`, `order-change`, `feed-ready`, `datakiosk-ready`): start or cancel a move on each `-dlq`, plus the `sqs:DeleteMessage` (DLQ) and `sqs:SendMessage` (main queue) permissions that a redrive needs. **These also let the user delete DLQ messages and send messages straight to a main queue.** It's the one exception to the rule against prod data writes below. See the [DLQ runbook](../../docs/runbooks/dlq-redrive.md).
+
 What it deliberately **does not** grant:
 
 - `secretsmanager:GetSecretValue` — prod secret values cannot be read by humans. Retrieval goes through Lambda execution roles or DeploymentRole writes only.
-- Any `Put`/`Update`/`Delete` on the data plane of Lambda / DynamoDB / SQS / EventBridge in prod. If you need to write prod state, do it via `sam deploy`. Emergency hotfix path is undefined on purpose — escalate to console + rarrington (still available) until we decide we need one.
+- Any `Put`/`Update`/`Delete` on the data plane of Lambda / DynamoDB / SQS / EventBridge in prod, except the DLQ redrive above. If you need to write prod state, do it via `sam deploy`. Emergency hotfix path is undefined on purpose — escalate to console + rarrington (still available) until we decide we need one.
 - IAM writes of any kind. Role changes go via CFN + DeploymentRole.
 - Any permissions on services outside our architecture. This policy does not pretend to protect EC2, RDS, etc. — it simply omits them, so inherited `FullAWSAccess` from the account plus the `RegionLockdown` SCP govern there.
 
-Size: 2966 bytes, well under the 10240-byte Identity Center inline-policy limit.
+Size: about 3.2 KB minified, well under the 10240-byte Identity Center inline-policy limit.
 
 ### Phase 7 execution steps
 
