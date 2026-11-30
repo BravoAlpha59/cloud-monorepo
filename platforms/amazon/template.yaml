@@ -78,11 +78,13 @@ Resources:
     Type: AWS::SQS::Queue
     Properties:
       QueueName: !Sub "${Environment}-sp-api-report-ready"
-      VisibilityTimeout: 300  # 5 min — must exceed ReportRelay Timeout
+      # Odoo has no polling fallback for reports, so retries must outlast an
+      # Odoo upgrade: 10 tries, 7 min apart, span 63 min. DLQ at about 70 min.
+      VisibilityTimeout: 420  # also must exceed ReportRelay Timeout
       SqsManagedSseEnabled: true
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt ReportReadyDLQ.Arn
-        maxReceiveCount: 3
+        maxReceiveCount: 10
 
   ReportReadyQueuePolicy:
     Type: AWS::SQS::QueuePolicy
@@ -520,6 +522,8 @@ Resources:
           Properties:
             Queue: !GetAtt ReportReadyQueue.Arn
             BatchSize: 1
+            ScalingConfig:
+              MaximumConcurrency: 2  # a backlog must not tie up Odoo's 8 workers
 
   OrderRelayFunction:
     Type: AWS::Serverless::Function
