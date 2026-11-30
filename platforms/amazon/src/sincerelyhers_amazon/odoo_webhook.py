@@ -12,6 +12,10 @@ Each Odoo webhook endpoint has its own per-seller secret at
   ``sellerId`` (``seller_id``); Data Kiosk notifications carry
   ``accountId`` (``account_id``). See ``build_dispatch_map``.
 
+Webhooks with one endpoint for all sellers (reports, orders) use a single
+``{secret, url}`` secret at ``{SECRETS_PREFIX}/webhooks/{webhook_code}``
+instead. See ``load_type_endpoint``.
+
 The signature is computed over the **exact bytes** of the SQS message
 body that came in — never over a re-serialized form. Re-serializing
 changes whitespace and key ordering and silently breaks the HMAC. See
@@ -49,6 +53,30 @@ def _load_endpoint_cached(seller_alias: str, webhook_code: str) -> dict:
         "SecretString"
     ]
     return json.loads(raw)
+
+
+def load_type_endpoint(webhook_code: str) -> dict:
+    """Read ``{secret, url}`` for a webhook with one endpoint for all sellers.
+
+    The secret is ``{SECRETS_PREFIX}/webhooks/{webhook_code}``, with no seller
+    alias: Odoo dispatches on the seller id in the body. Cached for the
+    lifetime of the Lambda container; see ``clear_type_endpoint_cache``.
+    """
+    return _load_type_endpoint_cached(webhook_code)
+
+
+@lru_cache(maxsize=8)
+def _load_type_endpoint_cached(webhook_code: str) -> dict:
+    prefix = os.environ.get("SECRETS_PREFIX", "sp-api/sincerely-services")
+    raw = boto3.client("secretsmanager").get_secret_value(
+        SecretId=f"{prefix}/webhooks/{webhook_code}"
+    )["SecretString"]
+    return json.loads(raw)
+
+
+def clear_type_endpoint_cache() -> None:
+    """Make the next ``load_type_endpoint`` call re-read Secrets Manager."""
+    _load_type_endpoint_cached.cache_clear()
 
 
 def build_dispatch_map(
