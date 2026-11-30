@@ -142,7 +142,7 @@ Implemented in `platforms/amazon/` (sibling of the feed relay):
   `{secret, url, account_id}`. Note: Data Kiosk matches on `accountId` (merchant customer
   id), which may differ from the feed notification's `sellerId` — capture the value
   actually present on this notification for the seller when populating the map.
-- **Error policy**: identical to the feed relay — 2xx success; 5xx / network /
+- **Error policy**: identical to the feed relay — 2xx success only with a controller-shaped body (`status`, no `error`); 5xx / network /
   non-401-410 4xx raise (SQS redrives to DLQ at attempt 3); 401 / 410 log + emit
   CloudWatch metric `OdooWebhookAuthFailure` (namespace `SincerelyHers/AmazonRelay`) and
   **do not raise** (avoids filling the DLQ during a secret-rotation window; the Odoo

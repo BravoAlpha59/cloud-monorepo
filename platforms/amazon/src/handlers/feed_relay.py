@@ -6,7 +6,10 @@ seller's HMAC secret, and POSTs to the matching Odoo webhook URL.
 
 Error policy:
 
-* 2xx          — success; SQS deletes the message.
+* 2xx          — success only if the body is Odoo's controller response (a
+                 JSON object with ``status`` and no ``error``); SQS deletes
+                 the message. Any other 2xx body — raise; SQS redelivers
+                 (see ``odoo_webhook.undelivered_reason``).
 * 5xx, network — raise; SQS redelivers (DLQ at 3 attempts).
 * 401, 410     — log, emit ``OdooWebhookAuthFailure`` metric, **do not raise**.
                  Auth failure during a secret-rotation window would otherwise
@@ -86,6 +89,12 @@ def lambda_handler(event: dict, context: object) -> None:
 
         status = response.status_code
         if 200 <= status < 300:
+            reason = odoo_webhook.undelivered_reason(response)
+            if reason is not None:
+                raise RuntimeError(
+                    f"Odoo did not process feedId={feed_id} alias={alias} "
+                    f"status={status} ({reason}) body={response.text[:200]!r}"
+                )
             logger.info(
                 "Relayed feedId %s for %s -> %s (HTTP %d)",
                 feed_id,
