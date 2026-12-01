@@ -57,6 +57,16 @@ aws sqs list-message-move-tasks --source-arn "$DLQ"
 To stop one, run `aws sqs cancel-message-move-task --task-handle <TaskHandle>`, using the
 handle from either command above. Messages already moved stay in the main queue.
 
+**If the task shows `FAILED` with `CouldNotDetermineMessageSource`,** SQS can't tell which queue the
+message came from. This happens to messages sent straight to the DLQ, such as a test message.
+Failed messages stay in the DLQ. Find out how the message got there, then start the move again
+with its main queue as the destination:
+
+```bash
+aws sqs start-message-move-task --source-arn "$DLQ" --destination-arn "${DLQ%-dlq}" \
+  --max-number-of-messages-per-second 1
+```
+
 ## 3. Check
 
 1. The move task shows `COMPLETED` and the DLQ is empty (run the first check again).
@@ -77,7 +87,23 @@ the DLQ, so check the DLQ again after that.
 
 1. **Deploy the stack from `main`.** Open the SNS confirmation email and confirm the
    subscription. **No alerts arrive until you do.** Dev and prod each send their own.
-2. **Test it.** In dev, send a harmless message directly to the DLQ, with a body such as
-   `{"test": "dlq-alert"}`. Check that the email arrives, then redrive it. The relay will
-   send it to Odoo **dev**, so tell OdooV15 first. In prod, test only the email:
-   `aws sns publish` to `prod-amazon-dlq-alerts`, using an elevated principal.
+2. **Check that the subscription is confirmed.** This should show one confirmed and none pending:
+
+   ```bash
+   aws sns get-topic-attributes --topic-arn arn:aws:sns:$AWS_REGION:$ACCT:$ENV-amazon-dlq-alerts \
+     --query 'Attributes.[SubscriptionsConfirmed,SubscriptionsPending]' --output text
+   ```
+
+   Set the variables as in section 1. If access is denied, use a read-only profile.
+   **Don't click the unsubscribe link in alert emails.** It doesn't need an AWS login, so it would
+   turn the alerts off. Check again after the first alert, in case an email scanner opened it.
+3. **Test it in dev.** Tell OdooV15 first, because the redrive sends the message to Odoo **dev**.
+   - Send a made-up message straight to the DLQ. Use **the same format as a real notification**,
+     with made-up seller, order, report and notification IDs, so Odoo accepts it without changing
+     anything.
+   - Wait for the alert email. **Then redrive it with `--destination-arn`, as shown in section 2.**
+     Without that, the move fails because the message has no original queue.
+   - Follow section 3, then ask OdooV15 to check that there's just one webhook event and nothing
+     else changed.
+4. **In prod, test only the email:** `aws sns publish` to `prod-amazon-dlq-alerts`, using an
+   elevated principal.
