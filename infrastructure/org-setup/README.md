@@ -66,7 +66,7 @@ When attaching in the console, leave the default `FullAWSAccess` policy attached
 
 **Trust**: `cloudformation.amazonaws.com`, with an `aws:SourceAccount == <this-account>` condition so the role can only be assumed by CloudFormation operating in its own account.
 
-**Permissions**: broad on stack-managed services (`lambda`, `dynamodb`, `sqs`, `events`, `s3`, `ses`, `logs`, `cloudformation`), scoped IAM role management on roles in the same account (for Lambda execution roles etc.), and Secrets Manager writes restricted to `sp-api/*`. This is pragmatic rather than minimal — tighten once deploy surface stabilizes.
+**Permissions**: broad on stack-managed services (`lambda`, `dynamodb`, `sqs`, `events`, `s3`, `ses`, `logs`, `cloudformation`), scoped IAM role management on roles in the same account (for Lambda execution roles etc.), Secrets Manager writes restricted to `sp-api/*`, and the DLQ alert alarms and SNS topic (named `*-amazon-*-dlq` and `*-amazon-dlq-alerts`). `cloudwatch:DescribeAlarms` and `sns:Unsubscribe` aren't limited by name. This is pragmatic rather than minimal — tighten once deploy surface stabilizes.
 
 ### Bootstrap order (one-time per account)
 
@@ -116,14 +116,16 @@ The custom policy is intentionally lean. What it grants:
 - **`s3:*` scoped to `aws-sam-cli-managed-*`** — enough for SAM's deployment bucket (created on first `sam deploy --resolve-s3`) without granting bucket access elsewhere.
 - **`iam:PassRole`** narrowed to `arn:aws:iam::<PROD-ACCOUNT-ID>:role/DeploymentRole` *and* `iam:PassedToService = cloudformation.amazonaws.com` — the developer can hand DeploymentRole to CFN during deploy but cannot pass it to any other service (e.g., cannot assume-role-via-Lambda).
 
+- **DLQ redrive, limited to our four prod notification queues** (`report-ready`, `order-change`, `feed-ready`, `datakiosk-ready`): start or cancel a move on each `-dlq`, plus the `sqs:DeleteMessage` (DLQ) and `sqs:SendMessage` (main queue) permissions that a redrive needs. **These also let the user delete DLQ messages and send messages straight to a main queue.** It's the one exception to the rule against prod data writes below.
+
 What it deliberately **does not** grant:
 
 - `secretsmanager:GetSecretValue` — prod secret values cannot be read by humans. Retrieval goes through Lambda execution roles or DeploymentRole writes only.
-- Any `Put`/`Update`/`Delete` on the data plane of Lambda / DynamoDB / SQS / EventBridge in prod. If you need to write prod state, do it via `sam deploy`. Emergency hotfix path is undefined on purpose — escalate to console + rarrington (still available) until we decide we need one.
+- Any `Put`/`Update`/`Delete` on the data plane of Lambda / DynamoDB / SQS / EventBridge in prod, except the DLQ redrive above. If you need to write prod state, do it via `sam deploy`. Emergency hotfix path is undefined on purpose — escalate to console + rarrington (still available) until we decide we need one.
 - IAM writes of any kind. Role changes go via CFN + DeploymentRole.
 - Any permissions on services outside our architecture. This policy does not pretend to protect EC2, RDS, etc. — it simply omits them, so inherited `FullAWSAccess` from the account plus the `RegionLockdown` SCP govern there.
 
-Size: 2966 bytes, well under the 10240-byte Identity Center inline-policy limit.
+Size: about 3.2 KB minified, well under the 10240-byte Identity Center inline-policy limit.
 
 ### Phase 7 execution steps
 
@@ -145,6 +147,37 @@ From the `sincerelyhers-management` account:
    - `sincerelyhers-dev` (account `<DEV-ACCOUNT-ID>`, role `AdministratorAccess`)
 
 After step 6, `sam deploy --profile sincerelyhers-prod --role-arn arn:aws:iam::<PROD-ACCOUNT-ID>:role/DeploymentRole ...` should work end to end and rarrington CLI use ends.
+
+## Changing permissions later
+
+**Merge first, then apply from an up-to-date `main`.** `sam deploy` doesn't update either policy,
+so each one is applied separately. **If another change needs new permissions, put it in a later PR.
+Merge that PR only after the permissions are live and checked.**
+
+Before applying anything, compare the live policy with the version on `main` **before** the
+permissions PR. If they differ, stop and find out why. Applying the new version could undo a
+change made in the console.
+
+- **`DeploymentRole` (prod):** use an elevated principal, not `DeveloperAccess`. Create a change set
+  without applying it:
+
+  ```
+  aws cloudformation deploy \
+    --template-file infrastructure/org-setup/deployment-role.yaml \
+    --stack-name DeploymentRole \
+    --capabilities CAPABILITY_NAMED_IAM \
+    --region us-east-2 \
+    --no-execute-changeset \
+    --profile <elevated-prod-profile>
+  ```
+
+  Review it. For a policy change, it should only modify `DeploymentRole`, **with no
+  replacement**. Then execute that change set in the CloudFormation console.
+- **`DeveloperAccess`:** in the management account's Identity Center, replace the inline policy
+  with `permission-set-developer-access.json`, filling in every `<PROD-ACCOUNT-ID>`. Then
+  reprovision it to the prod account.
+
+Afterwards, check that the live policies match `main`.
 
 ## Still to be added here
 
