@@ -113,32 +113,6 @@
       "Resource": "arn:aws:s3:::sincerelyhers-deploy-artifacts-*/*"
     },
     {
-      "Sid": "RedriveNotificationDlqs",
-      "Effect": "Allow",
-      "Action": [
-        "sqs:StartMessageMoveTask",
-        "sqs:CancelMessageMoveTask",
-        "sqs:DeleteMessage"
-      ],
-      "Resource": [
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-report-ready-dlq",
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-order-change-dlq",
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-feed-ready-dlq",
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-datakiosk-ready-dlq"
-      ]
-    },
-    {
-      "Sid": "RedriveToNotificationQueues",
-      "Effect": "Allow",
-      "Action": "sqs:SendMessage",
-      "Resource": [
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-report-ready",
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-order-change",
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-feed-ready",
-        "arn:aws:sqs:us-east-2:<PROD-ACCOUNT-ID>:prod-sp-api-datakiosk-ready"
-      ]
-    },
-    {
       "Sid": "ReadSpApiSecretsForOps",
       "Effect": "Allow",
       "Action": "secretsmanager:GetSecretValue",

@@ -69,23 +69,15 @@ handle from either command above. Messages already moved stay in the main queue.
 them.** A failed message takes up to about 70 minutes (reports) or 20 (orders) to return to
 the DLQ, so check the DLQ again after that.
 
-## Setup, in this order
+## Setup
 
-**Don't merge or deploy the alert until step 1 is done.** In prod, the whole stack update
-would fail, including any unrelated fix in the same deploy.
+**These alerts need the permissions added in #24.** In prod, they must be merged, applied from
+`main` and checked before the alerts are merged. Follow "Changing permissions later" in the
+[org-setup README](../../infrastructure/org-setup/README.md).
 
-1. **Prod `DeploymentRole`:** update the `DeploymentRole` stack from
-   [`deployment-role.yaml`](../../infrastructure/org-setup/deployment-role.yaml), using an
-   elevated principal. **Review the change set first:** it should only modify
-   `DeploymentRole`, with no replacement.
-2. **`DeveloperAccess`:** in the management account's Identity Center, replace the inline
-   policy with
-   [`permission-set-developer-access.json`](../../infrastructure/org-setup/permission-set-developer-access.json),
-   filling in every `<PROD-ACCOUNT-ID>`. **Compare it with the live policy first**, so you
-   don't undo a change made only in the console. Then reprovision it to the prod account.
-3. **Deploy the stack.** Open the SNS confirmation email and confirm the subscription. **No
-   alerts arrive until you do.** Dev and prod each send their own.
-4. **Test it.** In dev, send a harmless message directly to the DLQ, with a body such as
+1. **Deploy the stack from `main`.** Open the SNS confirmation email and confirm the
+   subscription. **No alerts arrive until you do.** Dev and prod each send their own.
+2. **Test it.** In dev, send a harmless message directly to the DLQ, with a body such as
    `{"test": "dlq-alert"}`. Check that the email arrives, then redrive it. The relay will
    send it to Odoo **dev**, so tell OdooV15 first. In prod, test only the email:
    `aws sns publish` to `prod-amazon-dlq-alerts`, using an elevated principal.

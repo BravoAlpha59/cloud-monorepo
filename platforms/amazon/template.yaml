@@ -595,9 +595,9 @@ Resources:
             BatchSize: 1
 
   # ---- DLQ alerts (report and order relays) ----
-  # In prod, DeploymentRole needs the DlqAlarms and DlqAlertTopic statements in
-  # infrastructure/org-setup/deployment-role.yaml BEFORE these are deployed, or
-  # the whole stack update fails. Dev deploys use admin access and won't show it.
+  # These need DeploymentRole's alarm and SNS permissions (added in #24, see
+  # infrastructure/org-setup/deployment-role.yaml). Without them, prod stack
+  # updates fail. Dev deploys use admin access, so they won't show the problem.
   DlqAlertsTopic:
     Type: AWS::SNS::Topic
     Properties:
