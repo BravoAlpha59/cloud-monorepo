@@ -104,7 +104,9 @@ SECRETS_PROD_PARAMS := \
 	amazon-datakiosk-co:CODataKioskJson \
 	amazon-datakiosk-73j:73JDataKioskJson \
 	amazon-datakiosk-oh:OHDataKioskJson \
-	amazon-datakiosk-sh:SHDataKioskJson
+	amazon-datakiosk-sh:SHDataKioskJson \
+	amazon-report-finished:ReportFinishedWebhookJson \
+	amazon-order-change:OrderChangeWebhookJson
 
 deploy-amazon-secrets-prod:
 	@test -n "$$PROD_ACCOUNT_ID" || (echo "ERROR: PROD_ACCOUNT_ID not set. 'source .identifiers.local' (or export it manually) and retry." && exit 1)
