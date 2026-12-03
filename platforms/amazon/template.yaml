@@ -26,6 +26,14 @@ Parameters:
       email delivery from ReportProcessor; set to an empty value to
       disable without code changes. In SES sandbox mode, every address
       here must already be verified in SES.
+  AlertEmail:
+    Type: String
+    Default: rarrington@sincerelyhers.com
+    Description: >
+      Address for DLQ alerts. SNS emails it a confirmation link, and no
+      alerts arrive until that link is used. `sam deploy` keeps a stack's
+      previous value, so changing this default doesn't change an existing
+      stack.
   WebhookSellerAliases:
     Type: CommaDelimitedList
     Default: KK,LLG,CO,SH,73J,OH
@@ -585,6 +593,64 @@ Resources:
           Properties:
             Queue: !GetAtt DataKioskReadyQueue.Arn
             BatchSize: 1
+
+  # ---- DLQ alerts (report and order relays) ----
+  # These need DeploymentRole's alarm and SNS permissions (added in #24, see
+  # infrastructure/org-setup/deployment-role.yaml). Without them, prod stack
+  # updates fail. Dev deploys use admin access, so they won't show the problem.
+  DlqAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${Environment}-amazon-dlq-alerts"
+      # No KMS key: CloudWatch can't publish through the AWS managed SNS key,
+      # and the alerts contain only queue names and counts.
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  ReportReadyDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${Environment}-amazon-report-ready-dlq"
+      AlarmDescription: !Sub >-
+        Odoo did not accept one or more notifications, and they are now in
+        ${Environment}-sp-api-report-ready-dlq. Messages are deleted 14 days after
+        they were first sent. Fix the cause, then follow docs/runbooks/dlq-redrive.md.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ReportReadyDLQ.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching  # SQS stops reporting idle, empty queues
+      AlarmActions:
+        - !Ref DlqAlertsTopic
+
+  OrderChangeDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${Environment}-amazon-order-change-dlq"
+      AlarmDescription: !Sub >-
+        Odoo did not accept one or more notifications, and they are now in
+        ${Environment}-sp-api-order-change-dlq. Messages are deleted 14 days after
+        they were first sent. Fix the cause, then follow docs/runbooks/dlq-redrive.md.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt OrderChangeDLQ.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching  # SQS stops reporting idle, empty queues
+      AlarmActions:
+        - !Ref DlqAlertsTopic
 
   # ---- EventBridge ----
   SincerelyhersReportScheduleRule:
