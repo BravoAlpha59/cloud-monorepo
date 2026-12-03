@@ -34,6 +34,21 @@ Parameters:
       alerts arrive until that link is used. `sam deploy` keeps a stack's
       previous value, so changing this default doesn't change an existing
       stack.
+  ReportRelayEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      "false" pauses ReportRelay: notifications wait in the report-ready
+      queue without using up their tries. Change it with
+      scripts/relay_pause.py, not by editing this default (`sam deploy`
+      keeps a stack's previous value). See docs/runbooks/dlq-redrive.md.
+  OrderRelayEnabled:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      "false" pauses OrderRelay. Works the same way as ReportRelayEnabled.
   WebhookSellerAliases:
     Type: CommaDelimitedList
     Default: KK,LLG,CO,SH,73J,OH
@@ -52,6 +67,10 @@ Parameters:
       sp-api/sincerely-services/{alias}/webhooks/amazon-datakiosk shaped
       {secret, url, account_id}. Adding an alias here without the
       corresponding secret will fail the relay at first invocation.
+
+Conditions:
+  ReportRelayOn: !Equals [!Ref ReportRelayEnabled, "true"]
+  OrderRelayOn: !Equals [!Ref OrderRelayEnabled, "true"]
 
 Globals:
   Function:
@@ -89,6 +108,8 @@ Resources:
       # Odoo has no polling fallback for reports, so retries must outlast an
       # Odoo upgrade: 10 tries, 7 min apart, span 63 min. DLQ at about 70 min.
       VisibilityTimeout: 420  # also must exceed ReportRelay Timeout
+      # 14 days (the SQS maximum), so messages can wait out a pause.
+      MessageRetentionPeriod: 1209600
       SqsManagedSseEnabled: true
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt ReportReadyDLQ.Arn
@@ -121,6 +142,8 @@ Resources:
     Properties:
       QueueName: !Sub "${Environment}-sp-api-order-change"
       VisibilityTimeout: 120  # must exceed OrderRelay Timeout
+      # 14 days (the SQS maximum), so messages can wait out a pause.
+      MessageRetentionPeriod: 1209600
       SqsManagedSseEnabled: true
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt OrderChangeDLQ.Arn
@@ -530,6 +553,7 @@ Resources:
           Properties:
             Queue: !GetAtt ReportReadyQueue.Arn
             BatchSize: 1
+            Enabled: !If [ReportRelayOn, true, false]
             ScalingConfig:
               MaximumConcurrency: 2  # a backlog must not tie up Odoo's 8 workers
 
@@ -551,6 +575,7 @@ Resources:
           Properties:
             Queue: !GetAtt OrderChangeQueue.Arn
             BatchSize: 1
+            Enabled: !If [OrderRelayOn, true, false]
             ScalingConfig:
               MaximumConcurrency: 2  # the SQS minimum; keeps bursts off Odoo
 
